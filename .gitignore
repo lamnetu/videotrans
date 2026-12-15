@@ -1,0 +1,2 @@
+*.bin
+models/faster-whisper-base/model.bin

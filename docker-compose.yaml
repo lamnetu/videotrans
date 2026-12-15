@@ -1,0 +1,50 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_CONTEXT_LENGTH: "16384"
+    volumes:
+      - ollama_data:/root/.ollama
+      - /home/lamnetu/models:/models:ro
+    ports:
+      - "11436:11434"
+    healthcheck:
+      test: [ "CMD", "ollama", "list" ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+    # Если есть NVIDIA GPU (Ubuntu с nvidia-container-toolkit / Windows WSL2),
+    # раскомментируйте блок ниже:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  transcriber:
+    build: .
+    container_name: transcriber
+    depends_on:
+      ollama:
+        condition: service_healthy
+    volumes:
+      - ./:/workspace
+      - "/media/lamnetu/Crucial-mSata1/Other/Symfony-Master-Class:/videos:ro"
+    environment:
+      VIDEOS_DIR: "/videos"
+      OUTPUT_DIR: "/workspace/output"
+      OLLAMA_BASE_URL: "http://ollama:11434/v1"
+      OLLAMA_API_URL: "http://ollama:11434"
+      LLM_MODEL: "qwen2.5:7b"
+      WHISPER_MODEL: "/workspace/models/faster-whisper-base"
+      COMPUTE_TYPE: "int8"
+      # FORCE: "1"
+      INITIAL_PROMPT: "Мастер-класс по Symfony, PHP, Apache Kafka, RabbitMQ, Docker, API, Composer, CRUD, сервисному слою и программированию."
+
+volumes:
+  ollama_data:
