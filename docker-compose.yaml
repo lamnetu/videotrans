@@ -43,9 +43,9 @@ services:
       OUTPUT_DIR: "/workspace/output"
       OLLAMA_API_URL: "http://ollama:11434"
       LLM_MODEL: "qwen2.5:7b"
-      WHISPER_MODEL: "/workspace/models/faster-whisper-base"
+      WHISPER_MODEL: "/workspace/models/faster-whisper-small"
       COMPUTE_TYPE: "int8"
-      INITIAL_PROMPT: "Мастер-класс по Symfony, PHP, Apache Kafka, RabbitMQ, Docker, API, Composer, CRUD, сервисному слою и программированию."
+      INITIAL_PROMPT: "Мастер-класс на русском языке по программированию. Symfony, PHP, MySQL, OpenServer, phpMyAdmin, ноутбук, Docker, RabbitMQ, Apache Kafka, Composer, API, контроллеры, сервисы, сущности, миграции, бэкенд, фронтенд."
     command: [ "python", "app.py" ]
 
 volumes:
