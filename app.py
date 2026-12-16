@@ -11,8 +11,15 @@ from faster_whisper import WhisperModel
 VIDEOS_DIR = Path(os.environ.get("VIDEOS_DIR", "/videos"))
 VIDEOS_HOST_DIR = os.environ.get("VIDEOS_HOST_DIR") or None
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "/workspace/output"))
-TRANSCRIPTS_DIR = OUTPUT_DIR / "transcripts"
-LLM_DEBUG_DIR = OUTPUT_DIR / "llm_debug"
+
+# Чёткая структура: 1 — готовый результат, 2 — доп. форматы, 3 — тех. данные
+RESULT_DIR = OUTPUT_DIR / "1_ГОТОВОЕ_ОГЛАВЛЕНИЕ"
+EXTRAS_DIR = OUTPUT_DIR / "2_ДОПОЛНИТЕЛЬНО"
+EXTRAS_HTML_DIR = EXTRAS_DIR / "html_плеер"
+EXTRAS_JSON_DIR = EXTRAS_DIR / "json"
+TECH_DIR = OUTPUT_DIR / "3_ТЕХ_ДАННЫЕ_РАЗРАБОТЧИКА"
+TRANSCRIPTS_DIR = TECH_DIR / "transcripts"
+LLM_LOGS_DIR = TECH_DIR / "llm_логи"
 
 OLLAMA_API = os.environ.get("OLLAMA_API_URL", "http://ollama:11434")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:7b")
@@ -23,8 +30,11 @@ FORCE = os.environ.get("FORCE", "0") == "1"
 REBUILD_OUTLINES = os.environ.get("REBUILD_OUTLINES", "0") == "1"
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
-NUM_CTX = 8192
+EXCLUDE_PARTS = {"tests", "node_modules", "vendor", ".git", "var"}
+
+NUM_CTX = 16384
 NUM_PREDICT = 2048
+MAX_OUTLINE_CHARS = 9000
 
 
 def fmt(sec: float) -> str:
@@ -57,7 +67,7 @@ def ollama_chat(prompt: str, timeout: int = 1800) -> str:
             "model": LLM_MODEL,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
-            "keep_alive": "15m",
+            "keep_alive": "15s",
             "options": {
                 "temperature": 0.1,
                 "num_ctx": NUM_CTX,
@@ -66,12 +76,12 @@ def ollama_chat(prompt: str, timeout: int = 1800) -> str:
         },
         timeout=timeout,
     )
-    r.raise_for_status()
+    if r.status_code != 200:
+        raise RuntimeError(f"Ollama HTTP {r.status_code}: {r.text[:500]}")
     return r.json()["message"]["content"]
 
 
 def extract_wav(video_path: Path) -> Path:
-    """Извлекаем аудио через ffmpeg, чтобы обойти сбои PyAV на битых/сложных mp4."""
     tmp_wav = Path(tempfile.gettempdir()) / f"{video_path.stem}.wav"
     cmd = [
         "ffmpeg", "-y", "-i", str(video_path),
@@ -130,7 +140,7 @@ def get_segments(model, video_path: Path, tr_json: Path, tr_txt: Path):
     return segments
 
 
-def build_compressed_outline(segments, block_dur=120.0, max_chars_per_block=160):
+def build_compressed_outline(segments, block_dur=180.0, max_chars_per_block=140):
     blocks = []
     cur_start, cur_texts, last_end = None, [], None
 
@@ -176,8 +186,18 @@ def parse_outline_text(raw: str):
 
 def ask_llm_for_outline(blocks, rel: Path):
     transcript_text = "\n".join(f"[{fmt(b['start'])}] {b['text']}" for b in blocks)
+
+    # Защита от переполнения контекста Ollama (400 Bad Request)
+    if len(transcript_text) > MAX_OUTLINE_CHARS:
+        stride = max(1, len(blocks) // 55)
+        sampled = blocks[::stride]
+        if blocks and blocks[-1] not in sampled:
+            sampled.append(blocks[-1])
+        blocks = sampled
+        transcript_text = "\n".join(f"[{fmt(b['start'])}] {b['text']}" for b in blocks)
+
     prompt = f"""Ты — редактор образовательных видео.
-Ниже сжатый обзор всего урока: каждые 2 минуты показано начало фразы с таймкодом.
+Ниже сжатый обзор всего урока: каждые несколько минут показано начало фразы с таймкодом.
 
 Задача:
 1. Выдели 1–5 крупных смысловых тем всего видео.
@@ -197,13 +217,14 @@ def ask_llm_for_outline(blocks, rel: Path):
 Обзор урока:
 {transcript_text}
 """
+    prompt_file = LLM_LOGS_DIR / rel.with_suffix(".prompt.txt")
+    response_file = LLM_LOGS_DIR / rel.with_suffix(".response.txt")
+    error_file = LLM_LOGS_DIR / rel.with_suffix(".error.txt")
 
-    prompt_file = LLM_DEBUG_DIR / rel.with_suffix(".prompt.txt")
-    response_file = LLM_DEBUG_DIR / rel.with_suffix(".response.txt")
-    error_file = LLM_DEBUG_DIR / rel.with_suffix(".error.txt")
-
-    # <<< ВАЖНО: создаём подпапку под конкретный курс/файл
     prompt_file.parent.mkdir(parents=True, exist_ok=True)
+    # Очищаем старые ответы/ошибки перед новым запуском, чтобы не копился мусор
+    for f in (response_file, error_file):
+        f.unlink(missing_ok=True)
 
     prompt_file.write_text(prompt, encoding="utf-8")
     print(f"[LLM] Сжатый обзор: {len(transcript_text)} символов, {len(blocks)} блоков", flush=True)
@@ -215,10 +236,7 @@ def ask_llm_for_outline(blocks, rel: Path):
             raise ValueError("Не удалось распарсить ни одной главы из ответа LLM")
         return chapters
     except Exception as e:
-        try:
-            error_file.write_text(str(e), encoding="utf-8")
-        except Exception:
-            pass
+        error_file.write_text(str(e), encoding="utf-8")
         print(f"  [LLM] Ошибка: {e}", flush=True)
         raise
 
@@ -293,16 +311,17 @@ document.querySelectorAll('a[data-t]').forEach(a => {{
 
 
 def main():
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-    LLM_DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+    for d in (RESULT_DIR, EXTRAS_HTML_DIR, EXTRAS_JSON_DIR, TRANSCRIPTS_DIR, LLM_LOGS_DIR):
+        d.mkdir(parents=True, exist_ok=True)
 
     if not VIDEOS_DIR.exists():
         raise FileNotFoundError(f"Папка с видео не найдена: {VIDEOS_DIR}")
 
     videos = sorted(
         p for p in VIDEOS_DIR.rglob("*")
-        if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
+        if p.is_file()
+        and p.suffix.lower() in VIDEO_EXTENSIONS
+        and not (set(p.parts) & EXCLUDE_PARTS)
     )
     print(f"Найдено видео: {len(videos)}", flush=True)
 
@@ -318,22 +337,21 @@ def main():
 
     for idx, video_path in enumerate(videos, 1):
         rel = video_path.relative_to(VIDEOS_DIR)
-        out_txt = OUTPUT_DIR / rel.with_suffix(".txt")
-        out_json = OUTPUT_DIR / rel.with_suffix(".json")
-        out_html = OUTPUT_DIR / rel.with_suffix(".html")
+
+        out_txt = RESULT_DIR / rel.with_suffix(".txt")
+        out_json = EXTRAS_JSON_DIR / rel.with_suffix(".json")
+        out_html = EXTRAS_HTML_DIR / rel.with_suffix(".html")
         tr_txt = TRANSCRIPTS_DIR / rel.with_suffix(".txt")
         tr_json = TRANSCRIPTS_DIR / rel.with_suffix(".json")
 
         if out_txt.exists() and out_txt.stat().st_size > 10 and not FORCE:
             if not (REBUILD_OUTLINES and tr_json.exists()):
-                # Догенерируем HTML для уже готового оглавления, если его ещё нет
                 if out_json.exists() and not out_html.exists():
                     try:
                         toc = json.loads(out_json.read_text(encoding="utf-8"))
                         write_html(toc, rel, out_html)
-                        print(f"[{idx}/{len(videos)}] Догенерирован HTML: {out_html}", flush=True)
-                    except Exception as e:
-                        print(f"  Не смог сделать HTML для {rel}: {e}", flush=True)
+                    except Exception:
+                        pass
                 print(f"[{idx}/{len(videos)}] Пропускаю (уже есть): {rel}", flush=True)
                 skipped += 1
                 continue
@@ -346,7 +364,7 @@ def main():
                 failed += 1
                 continue
 
-            blocks = build_compressed_outline(segments, block_dur=120.0, max_chars_per_block=160)
+            blocks = build_compressed_outline(segments, block_dur=180.0, max_chars_per_block=140)
             valid_seconds = sorted({int(round(s["start"])) for s in segments})
 
             try:
@@ -373,12 +391,16 @@ def main():
                     subs.append({"time": sub_t, "title": sub_title})
                 toc.append({"time": ch_t, "title": ch_title, "subtopics": subs})
 
+            # 1. Главный результат: только чистый .txt с оглавлением
             out_txt.parent.mkdir(parents=True, exist_ok=True)
             out_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            # 2. Дополнительно: JSON и HTML-плеер в отдельную папку
+            out_json.parent.mkdir(parents=True, exist_ok=True)
             out_json.write_text(json.dumps(toc, ensure_ascii=False, indent=2), encoding="utf-8")
             write_html(toc, rel, out_html)
 
-            print(f"  Готово: {out_txt} (+ HTML)", flush=True)
+            print(f"  ГОТОВО (оглавление): {out_txt}", flush=True)
             done += 1
 
         except Exception as e:
