@@ -1,5 +1,6 @@
 import html
 import json
+import math
 import os
 import re
 import subprocess
@@ -12,14 +13,13 @@ VIDEOS_DIR = Path(os.environ.get("VIDEOS_DIR", "/videos"))
 VIDEOS_HOST_DIR = os.environ.get("VIDEOS_HOST_DIR") or None
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "/workspace/output"))
 
-# Чёткая структура: 1 — готовый результат, 2 — доп. форматы, 3 — тех. данные
+# Чёткая структура результата
 RESULT_DIR = OUTPUT_DIR / "1_ГОТОВОЕ_ОГЛАВЛЕНИЕ"
 EXTRAS_DIR = OUTPUT_DIR / "2_ДОПОЛНИТЕЛЬНО"
 EXTRAS_HTML_DIR = EXTRAS_DIR / "html_плеер"
 EXTRAS_JSON_DIR = EXTRAS_DIR / "json"
 TECH_DIR = OUTPUT_DIR / "3_ТЕХ_ДАННЫЕ_РАЗРАБОТЧИКА"
 TRANSCRIPTS_DIR = TECH_DIR / "transcripts"
-LLM_LOGS_DIR = TECH_DIR / "llm_логи"
 
 OLLAMA_API = os.environ.get("OLLAMA_API_URL", "http://ollama:11434")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:7b")
@@ -33,8 +33,10 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
 EXCLUDE_PARTS = {"tests", "node_modules", "vendor", ".git", "var"}
 
 NUM_CTX = 16384
-NUM_PREDICT = 2048
-MAX_OUTLINE_CHARS = 9000
+NUM_PREDICT = 4096
+BLOCK_DUR = 300.0          # 5 минут на блок
+MAX_CHARS_PER_BLOCK = 120
+MAX_BLOCKS = 50            # максимум блоков в обзор для LLM
 
 
 def fmt(sec: float) -> str:
@@ -60,13 +62,14 @@ def parse_ts(t: str) -> int:
     return 0
 
 
-def ollama_chat(prompt: str, timeout: int = 1800) -> str:
+def ollama_chat_json(prompt: str, timeout: int = 1800) -> dict:
     r = requests.post(
         f"{OLLAMA_API}/api/chat",
         json={
             "model": LLM_MODEL,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
+            "format": "json",
             "keep_alive": "15s",
             "options": {
                 "temperature": 0.1,
@@ -78,7 +81,8 @@ def ollama_chat(prompt: str, timeout: int = 1800) -> str:
     )
     if r.status_code != 200:
         raise RuntimeError(f"Ollama HTTP {r.status_code}: {r.text[:500]}")
-    return r.json()["message"]["content"]
+    content = r.json()["message"]["content"]
+    return json.loads(content)
 
 
 def extract_wav(video_path: Path) -> Path:
@@ -136,109 +140,96 @@ def get_segments(model, video_path: Path, tr_json: Path, tr_txt: Path):
         encoding="utf-8",
     )
     tr_json.write_text(json.dumps(segments, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"  Сырой транскрипт сохранён: {tr_txt} и {tr_json.name}", flush=True)
+    print(f"  Сырой транскрипт сохранён: {tr_txt}", flush=True)
     return segments
 
 
-def build_compressed_outline(segments, block_dur=180.0, max_chars_per_block=140):
+def build_compressed_outline(segments):
     blocks = []
     cur_start, cur_texts, last_end = None, [], None
 
     def flush():
         if cur_texts:
             full = " ".join(cur_texts).strip()
-            short = full[:max_chars_per_block].rsplit(" ", 1)[0]
-            if len(full) > max_chars_per_block:
+            short = full[:MAX_CHARS_PER_BLOCK].rsplit(" ", 1)[0]
+            if len(full) > MAX_CHARS_PER_BLOCK:
                 short += "…"
             blocks.append({"start": cur_start, "end": last_end, "text": short})
 
     for seg in segments:
         if cur_start is None:
             cur_start = seg["start"]
-        if seg["end"] - cur_start > block_dur and cur_texts:
+        if seg["end"] - cur_start > BLOCK_DUR and cur_texts:
             flush()
             cur_start, cur_texts = seg["start"], []
         cur_texts.append(seg["text"])
         last_end = seg["end"]
     flush()
+
+    # Если блоков слишком много — прореживаем равномерно
+    if len(blocks) > MAX_BLOCKS:
+        stride = math.ceil(len(blocks) / MAX_BLOCKS)
+        blocks = blocks[::stride]
+        if blocks[-1] != blocks[-1]:
+            pass
+
     return blocks
 
 
-def parse_outline_text(raw: str):
-    chapters, current = [], None
-    for line in raw.splitlines():
-        if not line.strip() or line.strip().startswith("```"):
-            continue
-        is_indented = line.startswith(("  ", "\t")) or line.lstrip().startswith(("-", "*", "•"))
-        m = re.match(r"^\s*[-*•]?\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*[-—–:|]*\s*(.+)$", line)
-        if not m:
-            continue
-        ts, title = m.group(1), m.group(2).strip().strip('"')
-        if not title:
-            continue
-        if is_indented and current is not None:
-            current["subtopics"].append({"time": ts, "title": title})
-        else:
-            current = {"time": ts, "title": title, "subtopics": []}
-            chapters.append(current)
-    return chapters
-
-
-def ask_llm_for_outline(blocks, rel: Path):
+def ask_llm_for_outline(blocks):
     transcript_text = "\n".join(f"[{fmt(b['start'])}] {b['text']}" for b in blocks)
 
-    # Защита от переполнения контекста Ollama (400 Bad Request)
-    if len(transcript_text) > MAX_OUTLINE_CHARS:
-        stride = max(1, len(blocks) // 55)
-        sampled = blocks[::stride]
-        if blocks and blocks[-1] not in sampled:
-            sampled.append(blocks[-1])
-        blocks = sampled
-        transcript_text = "\n".join(f"[{fmt(b['start'])}] {b['text']}" for b in blocks)
-
     prompt = f"""Ты — редактор образовательных видео.
-Ниже сжатый обзор всего урока: каждые несколько минут показано начало фразы с таймкодом.
+Ниже сжатый обзор всего урока с таймкодами.
 
-Задача:
-1. Выдели 1–5 крупных смысловых тем всего видео.
-2. В каждой теме выдели 2–5 подтем.
-3. Таймкоды бери только из обзора (формат MM:SS или HH:MM:SS).
-4. Исправь очевидные ошибки распознавания речи (Symфоне -> Symfony, подзадач -> под задачу).
-5. Ответь ТОЛЬКО списком глав без пояснений и без JSON:
-   Главная тема пишется без отступа, подтемы — с двумя пробелами в начале.
-   Формат строго такой:
+КРИТИЧЕСКИ ВАЖНО:
+1. Верхний уровень "chapters" — СТРОГО от 1 до 5 крупных тем на всё видео.
+2. Если событий много, объединяй их в 3–5 крупных этапов (например: "Введение", "RabbitMQ: основы и очереди", "Конвертация видео и обработка сообщений", "Пушеры и серверы", "Итоги").
+3. Внутри каждой крупной темы в "subtopics" должно быть от 2 до 7 конкретных подтем с таймкодами.
+4. Таймкоды бери только из обзора (формат MM:SS или HH:MM:SS).
+5. Исправляй очевидные ошибки распознавания речи (Symфоне -> Symfony, подзадач -> под задачу).
+6. Никаких пояснений, верни только JSON строго в таком формате:
 
-00:00 — Название крупной темы
-  03:15 — Название подтемы
-  12:40 — Название подтемы
-25:00 — Вторая крупная тема
-  28:10 — Название подтемы
+{{
+  "chapters": [
+    {{
+      "time": "00:00",
+      "title": "Название крупной темы",
+      "subtopics": [
+        {{"time": "03:12", "title": "Название подтемы"}},
+        {{"time": "12:40", "title": "Название подтемы"}}
+      ]
+    }}
+  ]
+}}
 
 Обзор урока:
 {transcript_text}
 """
-    prompt_file = LLM_LOGS_DIR / rel.with_suffix(".prompt.txt")
-    response_file = LLM_LOGS_DIR / rel.with_suffix(".response.txt")
-    error_file = LLM_LOGS_DIR / rel.with_suffix(".error.txt")
-
-    prompt_file.parent.mkdir(parents=True, exist_ok=True)
-    # Очищаем старые ответы/ошибки перед новым запуском, чтобы не копился мусор
-    for f in (response_file, error_file):
-        f.unlink(missing_ok=True)
-
-    prompt_file.write_text(prompt, encoding="utf-8")
     print(f"[LLM] Сжатый обзор: {len(transcript_text)} символов, {len(blocks)} блоков", flush=True)
-    try:
-        raw = ollama_chat(prompt)
-        response_file.write_text(raw, encoding="utf-8")
-        chapters = parse_outline_text(raw)
-        if not chapters:
-            raise ValueError("Не удалось распарсить ни одной главы из ответа LLM")
-        return chapters
-    except Exception as e:
-        error_file.write_text(str(e), encoding="utf-8")
-        print(f"  [LLM] Ошибка: {e}", flush=True)
-        raise
+    data = ollama_chat_json(prompt)
+    chapters = data.get("chapters", [])
+
+    # Нормализация структуры: не больше 5 глав верхнего уровня
+    chapters = [c for c in chapters if isinstance(c, dict) and c.get("title")]
+    if len(chapters) > 5:
+        # Если модель всё равно выдала плоский список — группируем последовательно в 5 разделов
+        n_groups = min(5, len(chapters))
+        per = math.ceil(len(chapters) / n_groups)
+        grouped = []
+        for i in range(0, len(chapters), per):
+            part = chapters[i:i + per]
+            grouped.append({
+                "time": part[0].get("time", "00:00"),
+                "title": part[0].get("title", f"Раздел {len(grouped) + 1}"),
+                "subtopics": [
+                    {"time": x.get("time", "00:00"), "title": x.get("title", "")}
+                    for x in part[1:] if x.get("title")
+                ],
+            })
+        chapters = grouped[:5]
+
+    return chapters
 
 
 def fallback_toc(blocks):
@@ -311,7 +302,7 @@ document.querySelectorAll('a[data-t]').forEach(a => {{
 
 
 def main():
-    for d in (RESULT_DIR, EXTRAS_HTML_DIR, EXTRAS_JSON_DIR, TRANSCRIPTS_DIR, LLM_LOGS_DIR):
+    for d in (RESULT_DIR, EXTRAS_HTML_DIR, EXTRAS_JSON_DIR, TRANSCRIPTS_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
     if not VIDEOS_DIR.exists():
@@ -346,12 +337,6 @@ def main():
 
         if out_txt.exists() and out_txt.stat().st_size > 10 and not FORCE:
             if not (REBUILD_OUTLINES and tr_json.exists()):
-                if out_json.exists() and not out_html.exists():
-                    try:
-                        toc = json.loads(out_json.read_text(encoding="utf-8"))
-                        write_html(toc, rel, out_html)
-                    except Exception:
-                        pass
                 print(f"[{idx}/{len(videos)}] Пропускаю (уже есть): {rel}", flush=True)
                 skipped += 1
                 continue
@@ -364,13 +349,13 @@ def main():
                 failed += 1
                 continue
 
-            blocks = build_compressed_outline(segments, block_dur=180.0, max_chars_per_block=140)
+            blocks = build_compressed_outline(segments)
             valid_seconds = sorted({int(round(s["start"])) for s in segments})
 
             try:
-                chapters = ask_llm_for_outline(blocks, rel)
-            except Exception:
-                print("  Использую аварийное оглавление по 10-минутным блокам.", flush=True)
+                chapters = ask_llm_for_outline(blocks)
+            except Exception as e:
+                print(f"  [LLM] Ошибка: {e}. Использую аварийное оглавление.", flush=True)
                 chapters = fallback_toc(blocks)
 
             def snap(ts: str) -> str:
@@ -387,20 +372,21 @@ def main():
                 for sub in ch.get("subtopics", []):
                     sub_t = snap(sub.get("time", ch_t))
                     sub_title = sub.get("title", "").strip()
-                    lines.append(f"    {sub_t} — {sub_title}")
-                    subs.append({"time": sub_t, "title": sub_title})
+                    if sub_title:
+                        lines.append(f"    {sub_t} — {sub_title}")
+                        subs.append({"time": sub_t, "title": sub_title})
                 toc.append({"time": ch_t, "title": ch_title, "subtopics": subs})
 
-            # 1. Главный результат: только чистый .txt с оглавлением
+            # 1. Главный результат — только .txt
             out_txt.parent.mkdir(parents=True, exist_ok=True)
             out_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-            # 2. Дополнительно: JSON и HTML-плеер в отдельную папку
+            # 2. Дополнительно — JSON и HTML
             out_json.parent.mkdir(parents=True, exist_ok=True)
             out_json.write_text(json.dumps(toc, ensure_ascii=False, indent=2), encoding="utf-8")
             write_html(toc, rel, out_html)
 
-            print(f"  ГОТОВО (оглавление): {out_txt}", flush=True)
+            print(f"  ГОТОВО: {out_txt}", flush=True)
             done += 1
 
         except Exception as e:
