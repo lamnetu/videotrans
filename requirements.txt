@@ -2,3 +2,4 @@ faster-whisper==1.2.1
 av==18.1.1
 openai>=1.30.0
 requests>=2.31.0
+stt-ru

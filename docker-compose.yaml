@@ -37,16 +37,21 @@ services:
     volumes:
       - ./:/workspace
       - "/mnt/crucial/Other:/videos:ro"
+      - "hf_cache:/root/.cache/huggingface"  # если хотите отдельный том
     environment:
       VIDEOS_DIR: "/videos"
       VIDEOS_HOST_DIR: "/mnt/crucial/Other"
       OUTPUT_DIR: "/workspace/output"
       OLLAMA_API_URL: "http://ollama:11434"
       LLM_MODEL: "qwen2.5:7b"
-      WHISPER_MODEL: "/workspace/models/faster-whisper-small"
+      WHISPER_MODEL: "/workspace/models/faster-whisper-base"
       COMPUTE_TYPE: "int8"
       INITIAL_PROMPT: "Мастер-класс на русском языке по программированию. Symfony, PHP, MySQL, OpenServer, phpMyAdmin, ноутбук, Docker, RabbitMQ, Apache Kafka, Composer, API, контроллеры, сервисы, сущности, миграции, бэкенд, фронтенд."
-    command: [ "python", "app.py" ]
+      HF_HOME: "/workspace/.cache/huggingface"
+      HF_HUB_CACHE: "/workspace/.cache/huggingface/hub"
+      HOME: "/workspace"
+    command: [ "python", "appGiga.py" ]
 
 volumes:
   ollama_data:
+  hf_cache:
