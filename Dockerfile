@@ -14,4 +14,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py .
 
-CMD ["python", "app.py", "1.mp4"]
+CMD ["python", "app.py"]

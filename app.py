@@ -197,10 +197,13 @@ def ask_llm_for_outline(blocks, rel: Path):
 Обзор урока:
 {transcript_text}
 """
-    LLM_DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+
     prompt_file = LLM_DEBUG_DIR / rel.with_suffix(".prompt.txt")
     response_file = LLM_DEBUG_DIR / rel.with_suffix(".response.txt")
     error_file = LLM_DEBUG_DIR / rel.with_suffix(".error.txt")
+
+    # <<< ВАЖНО: создаём подпапку под конкретный курс/файл
+    prompt_file.parent.mkdir(parents=True, exist_ok=True)
 
     prompt_file.write_text(prompt, encoding="utf-8")
     print(f"[LLM] Сжатый обзор: {len(transcript_text)} символов, {len(blocks)} блоков", flush=True)
@@ -212,8 +215,11 @@ def ask_llm_for_outline(blocks, rel: Path):
             raise ValueError("Не удалось распарсить ни одной главы из ответа LLM")
         return chapters
     except Exception as e:
-        error_file.write_text(str(e), encoding="utf-8")
-        print(f"  [LLM] Ошибка: {e}. Файл ошибки: {error_file}", flush=True)
+        try:
+            error_file.write_text(str(e), encoding="utf-8")
+        except Exception:
+            pass
+        print(f"  [LLM] Ошибка: {e}", flush=True)
         raise
 
 

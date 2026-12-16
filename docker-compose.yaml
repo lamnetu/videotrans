@@ -30,22 +30,23 @@ services:
     build: .
     container_name: transcriber
     user: "1000:1000"
+    restart: unless-stopped
     depends_on:
       ollama:
         condition: service_healthy
     volumes:
       - ./:/workspace
-      - "/media/lamnetu/Crucial-mSata1/Other/Symfony-Master-Class:/videos:ro"
+      - "/mnt/crucial/Other:/videos:ro"
     environment:
       VIDEOS_DIR: "/videos"
+      VIDEOS_HOST_DIR: "/mnt/crucial/Other"
       OUTPUT_DIR: "/workspace/output"
-      OLLAMA_BASE_URL: "http://ollama:11434/v1"
       OLLAMA_API_URL: "http://ollama:11434"
       LLM_MODEL: "qwen2.5:7b"
       WHISPER_MODEL: "/workspace/models/faster-whisper-base"
       COMPUTE_TYPE: "int8"
-      # FORCE: "1"
       INITIAL_PROMPT: "Мастер-класс по Symfony, PHP, Apache Kafka, RabbitMQ, Docker, API, Composer, CRUD, сервисному слою и программированию."
+    command: [ "python", "app.py" ]
 
 volumes:
   ollama_data:
