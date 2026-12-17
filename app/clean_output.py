@@ -2,7 +2,7 @@ from pathlib import Path
 import json
 import shutil
 
-OUTPUT_DIR = Path("output")
+OUTPUT_DIR = Path("../output")
 TRANSCRIPTS_DIR = OUTPUT_DIR / "transcripts"
 
 SYMFONY = "Symfony-Master-Class"
