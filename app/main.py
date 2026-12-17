@@ -4,7 +4,7 @@ from asr_giga import GigaStrategy
 from asr_whisper import WhisperStrategy
 from config import Settings, VIDEO_EXTENSIONS, EXCLUDE_PARTS
 from infra import FFmpegMedia, OllamaClient, CacheStore, Exporter, fmt
-from models import Segment, Chapter
+from models import Segment
 from outline import (
     build_compressed_outline,
     fallback_toc,
@@ -18,7 +18,7 @@ def create_strategy(settings: Settings):
         return GigaStrategy()
     if settings.engine == "whisper":
         return WhisperStrategy(settings)
-    raise ValueError(f"Неизвестный ASR_ENGINE='{settings.engine}'. Доступны: giga, whisper")
+    raise ValueError(f"Неизвестный движок '{settings.engine}'. Доступны: giga, whisper")
 
 
 def transcribe_video(
@@ -30,7 +30,11 @@ def transcribe_video(
 ) -> list[Segment]:
     total = FFmpegMedia.get_duration(video_path)
     n_chunks = max(1, (int(total) + settings.chunk_sec - 1) // settings.chunk_sec)
-    print(f"[{strategy.name}] {video_path.name}: {total/60:.1f} мин, кусков {n_chunks} по {settings.chunk_sec}с", flush=True)
+    print(
+        f"[{strategy.name}] {video_path.name}: {total/60:.1f} мин, "
+        f"кусков {n_chunks} по {settings.chunk_sec}с",
+        flush=True,
+    )
 
     all_segments: list[Segment] = []
     tmp_wav = Path("/tmp") / f"{video_path.stem}_chunk.wav"
@@ -70,7 +74,7 @@ def process_video(
     cache: CacheStore,
     llm: OllamaClient,
     exporter: Exporter,
-):
+) -> bool:
     segments = cache.load_transcript(rel)
     if segments is not None:
         print(f"  Беру готовый транскрипт: {rel.with_suffix('.json')}", flush=True)
@@ -78,7 +82,7 @@ def process_video(
         segments = transcribe_video(strategy, video_path, rel, settings, cache)
         if segments:
             cache.save_transcript(rel, segments)
-            print(f"  Сырой транскрипт сохранён", flush=True)
+            print("  Сырой транскрипт сохранён", flush=True)
 
     if not segments:
         print("  Пустой транскрипт, пропускаю.", flush=True)
@@ -98,59 +102,78 @@ def process_video(
 
 
 def main():
-    settings = Settings.from_env()
+    base_settings = Settings.from_env()
 
-    for d in (
-        settings.result_dir,
-        settings.html_dir,
-        settings.json_dir,
-        settings.transcripts_dir,
-        settings.chunks_dir,
-        settings.outline_debug_dir,
-    ):
-        d.mkdir(parents=True, exist_ok=True)
-
-    if not settings.videos_dir.exists():
-        raise FileNotFoundError(f"Папка с видео не найдена: {settings.videos_dir}")
+    if not base_settings.videos_dir.exists():
+        raise FileNotFoundError(f"Папка с видео не найдена: {base_settings.videos_dir}")
 
     videos = sorted(
-        p for p in settings.videos_dir.rglob("*")
+        p for p in base_settings.videos_dir.rglob("*")
         if p.is_file()
         and p.suffix.lower() in VIDEO_EXTENSIONS
         and not (set(p.parts) & EXCLUDE_PARTS)
     )
-    print(f"Найдено видео: {len(videos)} | Движок: {settings.engine}", flush=True)
+    print(
+        f"Найдено видео: {len(videos)} | Движки: {', '.join(base_settings.engines)}",
+        flush=True,
+    )
 
-    strategy = create_strategy(settings)
-    cache = CacheStore(settings)
-    llm = OllamaClient(settings)
-    exporter = Exporter(settings)
+    # LLM и настройки Ollama не зависят от движка — создаём один раз
+    llm = OllamaClient(base_settings)
 
-    done = skipped = failed = 0
+    for engine in base_settings.engines:
+        settings = base_settings.for_engine(engine)
 
-    for idx, video_path in enumerate(videos, 1):
-        rel = video_path.relative_to(settings.videos_dir)
-        out_txt = exporter.result_txt_path(rel)
-        tr_json = settings.transcripts_dir / rel.with_suffix(".json")
+        for d in (
+            settings.result_dir,
+            settings.html_dir,
+            settings.json_dir,
+            settings.transcripts_dir,
+            settings.chunks_dir,
+            settings.outline_debug_dir,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
 
-        if out_txt.exists() and out_txt.stat().st_size > 10 and not settings.force:
-            if not (settings.rebuild_outlines and tr_json.exists()):
-                print(f"[{idx}/{len(videos)}] Пропускаю (уже есть): {rel}", flush=True)
-                skipped += 1
-                continue
+        print(f"\n================ ДВИЖОК: {engine.upper()} ================", flush=True)
 
-        print(f"\n=== [{idx}/{len(videos)}] {rel} ===", flush=True)
-        try:
-            ok = process_video(video_path, rel, strategy, settings, cache, llm, exporter)
-            if ok:
-                done += 1
-            else:
+        strategy = create_strategy(settings)
+        cache = CacheStore(settings)
+        exporter = Exporter(settings)
+
+        done = skipped = failed = 0
+
+        for idx, video_path in enumerate(videos, 1):
+            rel = video_path.relative_to(settings.videos_dir)
+            out_txt = exporter.result_txt_path(rel)
+            tr_json = settings.transcripts_dir / rel.with_suffix(".json")
+
+            if out_txt.exists() and out_txt.stat().st_size > 10 and not settings.force:
+                if not (settings.rebuild_outlines and tr_json.exists()):
+                    print(f"[{idx}/{len(videos)}] Пропускаю (уже есть): {rel}", flush=True)
+                    skipped += 1
+                    continue
+
+            print(f"\n=== [{idx}/{len(videos)}] {rel} ===", flush=True)
+            try:
+                ok = process_video(video_path, rel, strategy, settings, cache, llm, exporter)
+                if ok:
+                    done += 1
+                else:
+                    failed += 1
+            except Exception as e:
+                print(f"  Ошибка на {rel}: {e}", flush=True)
                 failed += 1
-        except Exception as e:
-            print(f"  Ошибка на {rel}: {e}", flush=True)
-            failed += 1
 
-    print(f"\nИтог ({settings.engine}): обработано {done}, пропущено {skipped}, ошибок {failed}", flush=True)
+        if hasattr(strategy, "close"):
+            try:
+                strategy.close()
+            except Exception:
+                pass
+
+        print(
+            f"\nИтог ({engine}): обработано {done}, пропущено {skipped}, ошибок {failed}",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

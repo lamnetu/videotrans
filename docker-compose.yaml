@@ -11,20 +11,10 @@ services:
     ports:
       - "11436:11434"
     healthcheck:
-      test: [ "CMD", "ollama", "list" ]
+      test: ["CMD", "ollama", "list"]
       interval: 5s
       timeout: 5s
       retries: 12
-
-    # Если есть NVIDIA GPU (Ubuntu с nvidia-container-toolkit / Windows WSL2),
-    # раскомментируйте блок ниже:
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - driver: nvidia
-    #           count: all
-    #           capabilities: [gpu]
 
   transcriber:
     build: .
@@ -44,15 +34,16 @@ services:
       OUTPUT_DIR: "/workspace/output"
       OLLAMA_API_URL: "http://ollama:11434"
       LLM_MODEL: "qwen2.5:7b"
-      WHISPER_MODEL: "/workspace/models/faster-whisper-base"
+      WHISPER_MODEL: "/workspace/models/faster-whisper-small"
       COMPUTE_TYPE: "int8"
-      INITIAL_PROMPT: "Мастер-класс на русском языке по программированию. Symfony, PHP, MySQL, OpenServer, phpMyAdmin, ноутбук, Docker, RabbitMQ, Apache Kafka, Composer, API, контроллеры, сервисы, сущности, миграции, бэкенд, фронтенд."
+      CHUNK_SEC: "900"
+      INITIAL_PROMPT: "Мастер-класс на русском языке по программированию. Symfony, PHPStorm, PHP, MySQL, OpenServer, phpMyAdmin, ноутбук, Docker, RabbitMQ, Apache Kafka, Composer, API, контроллеры, сервисы, сущности, миграции, бэкенд, фронтенд, Nginx, JavaScript, Vue.js."
       HF_HOME: "/workspace/.cache/huggingface"
       HF_HUB_CACHE: "/workspace/.cache/huggingface/hub"
       HOME: "/workspace"
-    #command: ["python", "app/appGiga.py"]
-    command: ["python", "app/appWhisper.py"]
+      HF_ENDPOINT: "https://hf-mirror.com"
+      ASR_ENGINE: "giga,whisper"
+    command: ["python", "app/main.py"]
 
 volumes:
   ollama_data:
-  hf_cache:
