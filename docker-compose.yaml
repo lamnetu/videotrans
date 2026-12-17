@@ -50,6 +50,7 @@ services:
       HF_HOME: "/workspace/.cache/huggingface"
       HF_HUB_CACHE: "/workspace/.cache/huggingface/hub"
       HOME: "/workspace"
+    #command: ["python", "app/appGiga.py"]
     command: ["python", "app/appWhisper.py"]
 
 volumes:
