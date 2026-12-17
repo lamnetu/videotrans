@@ -2,6 +2,8 @@ import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+KNOWN_ENGINES = ("giga", "whisper")
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -9,8 +11,9 @@ class Settings:
     videos_host_dir: str | None
     output_dir: Path
 
-    engine: str                      # текущий движок (для путей)
-    engines: tuple[str, ...]         # список движков для запуска
+    engine: str                      # движок для путей output/<engine>/...
+    engines: tuple[str, ...]         # порядок запуска, например ("whisper", "giga")
+    asr_mode: str                    # "interleaved" | "sequential"
 
     ollama_api: str
     llm_model: str
@@ -70,9 +73,33 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         raw_engines = os.environ.get("ASR_ENGINE", "giga,whisper")
-        engines = tuple(x.strip().lower() for x in raw_engines.split(",") if x.strip())
+        engines = tuple(
+            x.strip().lower() for x in raw_engines.split(",") if x.strip()
+        )
         if not engines:
             engines = ("giga", "whisper")
+
+        unknown = [e for e in engines if e not in KNOWN_ENGINES]
+        if unknown:
+            raise ValueError(
+                f"Неизвестные движки в ASR_ENGINE: {unknown}. "
+                f"Доступны: {list(KNOWN_ENGINES)}"
+            )
+
+        # Убираем дубли, сохраняя порядок
+        seen = set()
+        ordered = []
+        for e in engines:
+            if e not in seen:
+                ordered.append(e)
+                seen.add(e)
+        engines = tuple(ordered)
+
+        asr_mode = os.environ.get("ASR_MODE", "interleaved").strip().lower()
+        if asr_mode not in ("interleaved", "sequential"):
+            raise ValueError(
+                f"ASR_MODE должен быть 'interleaved' или 'sequential', а не '{asr_mode}'"
+            )
 
         return cls(
             videos_dir=Path(os.environ.get("VIDEOS_DIR", "/videos")),
@@ -80,6 +107,7 @@ class Settings:
             output_dir=Path(os.environ.get("OUTPUT_DIR", "/workspace/output")),
             engine=engines[0],
             engines=engines,
+            asr_mode=asr_mode,
             ollama_api=os.environ.get("OLLAMA_API_URL", "http://ollama:11434"),
             llm_model=os.environ.get("LLM_MODEL", "qwen2.5:7b"),
             whisper_model=os.environ.get("WHISPER_MODEL", "/workspace/models/faster-whisper-small"),

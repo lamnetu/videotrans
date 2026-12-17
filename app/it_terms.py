@@ -105,6 +105,11 @@ REPLACEMENTS = [
     (r"\bэпи\s*джинкс\b", "API Nginx"),
     (r"\bапи\s*джинкс\b", "API Nginx"),
     (r"\bфронтенд\s*джинкс\b", "Frontend Nginx"),
+
+    (r"\b[PР][ЧЧHHPР]{2}[-\s]?Шторм[а-я]*\b", "PHPStorm"),
+    (r"\bPЧP[-\s]?Шторм[а-я]*\b", "PHPStorm"),
+    (r"\bПХП[-\s]?Шторм[а-я]*\b", "PHPStorm"),
+    (r"\bPHP[-\s]?Шторм[а-я]*\b", "PHPStorm"),
 ]
 
 _COMPILED = [(re.compile(pat, re.IGNORECASE), repl) for pat, repl in REPLACEMENTS]

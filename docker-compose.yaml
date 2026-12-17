@@ -42,8 +42,13 @@ services:
       HF_HUB_CACHE: "/workspace/.cache/huggingface/hub"
       HOME: "/workspace"
       HF_ENDPOINT: "https://hf-mirror.com"
-      ASR_ENGINE: "giga,whisper"
+      # Порядок = порядок обработки. Можно "giga,whisper", "whisper,giga", или один.
+      ASR_ENGINE: "whisper,giga"
+      # interleaved — поочерёдно внутри каждого видео
+      # sequential  — сначала все видео первым движком, потом все видео вторым
+      ASR_MODE: "interleaved"
     command: ["python", "app/main.py"]
 
 volumes:
   ollama_data:
+  hf_cache:

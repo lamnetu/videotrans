@@ -18,7 +18,7 @@ def create_strategy(settings: Settings):
         return GigaStrategy()
     if settings.engine == "whisper":
         return WhisperStrategy(settings)
-    raise ValueError(f"Неизвестный движок '{settings.engine}'. Доступны: giga, whisper")
+    raise ValueError(f"Неизвестный движок '{settings.engine}'")
 
 
 def transcribe_video(
@@ -101,6 +101,46 @@ def process_video(
     return True
 
 
+class EngineContext:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.strategy = create_strategy(settings)
+        self.cache = CacheStore(settings)
+        self.exporter = Exporter(settings)
+
+
+def handle_video(
+    video_path: Path,
+    rel: Path,
+    engine: str,
+    llm: OllamaClient,
+    contexts: dict[str, EngineContext],
+    totals: dict[str, dict[str, int]],
+):
+    ctx = contexts[engine]
+    out_txt = ctx.exporter.result_txt_path(rel)
+    tr_json = ctx.settings.transcripts_dir / rel.with_suffix(".json")
+
+    if out_txt.exists() and out_txt.stat().st_size > 10 and not ctx.settings.force:
+        if not (ctx.settings.rebuild_outlines and tr_json.exists()):
+            print(f"[{engine}] Пропускаю (уже есть): {rel}", flush=True)
+            totals[engine]["skipped"] += 1
+            return
+
+    print(f"\n--- {engine.upper()} ---", flush=True)
+    try:
+        ok = process_video(
+            video_path, rel, ctx.strategy, ctx.settings, ctx.cache, llm, ctx.exporter
+        )
+        if ok:
+            totals[engine]["done"] += 1
+        else:
+            totals[engine]["failed"] += 1
+    except Exception as e:
+        print(f"  Ошибка на {rel} ({engine}): {e}", flush=True)
+        totals[engine]["failed"] += 1
+
+
 def main():
     base_settings = Settings.from_env()
 
@@ -113,17 +153,18 @@ def main():
         and p.suffix.lower() in VIDEO_EXTENSIONS
         and not (set(p.parts) & EXCLUDE_PARTS)
     )
+
+    engines = list(base_settings.engines)
     print(
-        f"Найдено видео: {len(videos)} | Движки: {', '.join(base_settings.engines)}",
+        f"Найдено видео: {len(videos)} | "
+        f"Порядок движков: {' → '.join(engines)} | "
+        f"Режим: {base_settings.asr_mode}",
         flush=True,
     )
 
-    # LLM и настройки Ollama не зависят от движка — создаём один раз
-    llm = OllamaClient(base_settings)
-
-    for engine in base_settings.engines:
+    contexts: dict[str, EngineContext] = {}
+    for engine in engines:
         settings = base_settings.for_engine(engine)
-
         for d in (
             settings.result_dir,
             settings.html_dir,
@@ -133,45 +174,30 @@ def main():
             settings.outline_debug_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
+        contexts[engine] = EngineContext(settings)
 
-        print(f"\n================ ДВИЖОК: {engine.upper()} ================", flush=True)
+    llm = OllamaClient(base_settings)
+    totals = {eng: {"done": 0, "skipped": 0, "failed": 0} for eng in engines}
 
-        strategy = create_strategy(settings)
-        cache = CacheStore(settings)
-        exporter = Exporter(settings)
-
-        done = skipped = failed = 0
-
+    if base_settings.asr_mode == "sequential":
+        for engine in engines:
+            print(f"\n================ ДВИЖОК: {engine.upper()} ================", flush=True)
+            for idx, video_path in enumerate(videos, 1):
+                rel = video_path.relative_to(base_settings.videos_dir)
+                print(f"\n=== [{idx}/{len(videos)}] {rel} ===", flush=True)
+                handle_video(video_path, rel, engine, llm, contexts, totals)
+    else:
         for idx, video_path in enumerate(videos, 1):
-            rel = video_path.relative_to(settings.videos_dir)
-            out_txt = exporter.result_txt_path(rel)
-            tr_json = settings.transcripts_dir / rel.with_suffix(".json")
+            rel = video_path.relative_to(base_settings.videos_dir)
+            print(f"\n================ [{idx}/{len(videos)}] {rel} ================", flush=True)
+            for engine in engines:
+                handle_video(video_path, rel, engine, llm, contexts, totals)
 
-            if out_txt.exists() and out_txt.stat().st_size > 10 and not settings.force:
-                if not (settings.rebuild_outlines and tr_json.exists()):
-                    print(f"[{idx}/{len(videos)}] Пропускаю (уже есть): {rel}", flush=True)
-                    skipped += 1
-                    continue
-
-            print(f"\n=== [{idx}/{len(videos)}] {rel} ===", flush=True)
-            try:
-                ok = process_video(video_path, rel, strategy, settings, cache, llm, exporter)
-                if ok:
-                    done += 1
-                else:
-                    failed += 1
-            except Exception as e:
-                print(f"  Ошибка на {rel}: {e}", flush=True)
-                failed += 1
-
-        if hasattr(strategy, "close"):
-            try:
-                strategy.close()
-            except Exception:
-                pass
-
+    for engine in engines:
+        t = totals[engine]
         print(
-            f"\nИтог ({engine}): обработано {done}, пропущено {skipped}, ошибок {failed}",
+            f"\nИтог ({engine}): обработано {t['done']}, "
+            f"пропущено {t['skipped']}, ошибок {t['failed']}",
             flush=True,
         )
 
