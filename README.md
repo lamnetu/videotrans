@@ -54,6 +54,17 @@ chown -R 1000:1000 .cache
 - LLM_MODEL: "qwen2.5:7b"
 - WHISPER_MODEL: "/workspace/models/faster-whisper-small"
 
+## Откуда берутся видео
+
+Программа НЕ копирует видео внутрь — она читает их с диска по путям из `docker-compose.yml`:
+
+```yaml
+environment:
+  VIDEOS_DIR: "/videos"                     # путь внутри контейнера
+  VIDEOS_HOST_DIR: "/mnt/crucial/Other"     # тот же путь снаружи (на хосте)
+volumes:
+  - "/mnt/crucial/Other:/videos:ro"         # монтирование: хост → контейнер
+
 ## Запуск
 docker compose up -d --build
 docker compose logs -f transcriber
