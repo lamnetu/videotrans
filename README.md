@@ -56,23 +56,25 @@ docker compose exec ollama ollama list
 
 ---
 
-## 3. Прописать путь к видео
+## 3. Прописать путь к видео в `docker-compose.yml`
 
-Открой `docker-compose.yml`, найди сервис `transcriber` и укажи свою папку с видео в трёх строках.
+Открой `docker-compose.yml` в редакторе. Найди сервис `transcriber`.
 
-Замени `/путь/к/твоим/видео` на реальный путь (например, `/mnt/crucial/Other` или `/home/lamnetu/videos`):
+Везде, где указан путь к папке с видео, замени его на свой. В примере ниже используется `/путь/к/твоим/видео` — вместо него подставь реальный путь к папке с `.mp4`.
+
+Нужно поправить **ровно две строки**:
 
 ```yaml
     volumes:
       - ./:/workspace
-      - "/путь/к/твоим/видео:/videos:ro" # монтирование: хост → контейнер (только чтение)
-
+      - "/путь/к/твоим/видео:/videos:ro"
 
     environment:
-      VIDEOS_DIR: "/videos" # путь внутри контейнера (не менять)
-      VIDEOS_HOST_DIR: "/путь/к/твоим/видео" # тот же путь снаружи (на хосте)
+      VIDEOS_DIR: "/videos"
+      VIDEOS_HOST_DIR: "/путь/к/твоим/видео"
 ```
-Полный вид сервиса `transcriber` после правки:
+
+Полный вид сервиса `transcriber`:
 
 ```yaml
   transcriber:
@@ -85,10 +87,10 @@ docker compose exec ollama ollama list
         condition: service_healthy
     volumes:
       - ./:/workspace
-      - "/mnt/crucial/Other:/videos:ro"
+      - "/путь/к/твоим/видео:/videos:ro"
     environment:
       VIDEOS_DIR: "/videos"
-      VIDEOS_HOST_DIR: "/mnt/crucial/Other"
+      VIDEOS_HOST_DIR: "/путь/к/твоим/видео"
       OUTPUT_DIR: "/workspace/output"
       OLLAMA_API_URL: "http://ollama:11434"
       LLM_MODEL: "qwen2.5:7b"
@@ -104,6 +106,8 @@ docker compose exec ollama ollama list
       ASR_MODE: "interleaved"
     command: ["python", "app/main.py"]
 ```
+
+Если в сервисе `ollama` есть строка вроде `- /какая-то/папка/models:/models:ro`, а такой папки у тебя нет — просто удали эту строку (модель скачается через `ollama pull`).
 
 ---
 
@@ -178,27 +182,41 @@ REBUILD_OUTLINES=1 docker compose up -d --force-recreate transcriber
 ## 7. Если что-то не работает
 
 **Найдено видео: 0**
+
 ```bash
 docker compose run --rm transcriber ls -la /videos
 ```
-Путь в `docker-compose.yml` неверный или диск не примонтирован.
+
+Если пусто — неверный путь в `docker-compose.yml` (раздел 3).
 
 **Permission denied '/.cache'**
+
 ```bash
 mkdir -p .cache/huggingface
 chown -R 1000:1000 .cache
 ```
-И проверить в `docker-compose.yml`: `HF_HOME: "/workspace/.cache/huggingface"`, `HOME: "/workspace"`.
+
+И проверить в `docker-compose.yml`:
+```yaml
+HF_HOME: "/workspace/.cache/huggingface"
+HOME: "/workspace"
+```
 
 **Ошибка 429 на Hugging Face**
-В `environment` уже прописано `HF_ENDPOINT: "https://hf-mirror.com"`.
+
+В `environment` уже прописано:
+```yaml
+HF_ENDPOINT: "https://hf-mirror.com"
+```
 
 **Контейнер падает**
+
 ```bash
 docker compose logs --tail=100 transcriber
 ```
 
 **Снести всё и начать заново**
+
 ```bash
 docker compose down -v
 docker compose up -d --build
