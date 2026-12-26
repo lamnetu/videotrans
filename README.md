@@ -65,24 +65,13 @@ docker compose exec ollama ollama list
 ```yaml
     volumes:
       - ./:/workspace
-      - "/путь/к/твоим/видео:/videos:ro"
+      - "/путь/к/твоим/видео:/videos:ro" # монтирование: хост → контейнер (только чтение)
+
 
     environment:
-      VIDEOS_DIR: "/videos"
-      VIDEOS_HOST_DIR: "/путь/к/твоим/видео"
+      VIDEOS_DIR: "/videos" # путь внутри контейнера (не менять)
+      VIDEOS_HOST_DIR: "/путь/к/твоим/видео" # тот же путь снаружи (на хосте)
 ```
-
-Что означают строки:
-
-```yaml
-    volumes:
-      - "/mnt/crucial/Other:/videos:ro"       # монтирование: хост → контейнер (только чтение)
-
-    environment:
-      VIDEOS_DIR: "/videos"                   # путь внутри контейнера (не менять)
-      VIDEOS_HOST_DIR: "/mnt/crucial/Other"   # тот же путь снаружи (на хосте)
-```
-
 Полный вид сервиса `transcriber` после правки:
 
 ```yaml
