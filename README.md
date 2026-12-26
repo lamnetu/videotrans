@@ -2,7 +2,7 @@
 
 Превращает папку с видео (лекции, вебинары) в текстовое оглавление с таймкодами.
 
-**Пример результата (`output/.../1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/Курс/Видео.txt`):**
+**Результат:** `output/<движок>/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/<Курс>/<Видео>.txt`
 
 ```text
 00:00 — Введение
@@ -14,28 +14,20 @@
 
 ---
 
-## 1. Установить программу
-
-Открой терминал и выполни по очереди:
+## 1. Скачать проект
 
 ```bash
 cd ~
-mkdir -p www
-cd www
-
+mkdir -p www && cd www
 git clone https://github.com/ВАШ_НИК/videoConverter.git
 cd videoConverter
 ```
 
-*(Ссылку на репозиторий подставь свою. Если репозитория нет — просто перейди в папку, куда скопировал проект.)*
-
 ---
 
-## 2. Скачать модели (просто скопируй команды)
+## 2. Скачать модели (копируй команды целиком)
 
-### 2.1. Whisper (распознавание речи)
-
-Скопируй и вставь весь блок:
+### Whisper (распознавание речи)
 
 ```bash
 mkdir -p models/faster-whisper-small
@@ -49,37 +41,49 @@ wget https://hf-mirror.com/Systran/faster-whisper-small/resolve/main/vocabulary.
 cd ../..
 ```
 
-### 2.2. Модель для оглавления (Qwen 2.5 7B)
-
-Скопируй и вставь весь блок — Ollama сама скачает модель:
-
-```bash
-docker compose up -d ollama
-docker compose exec ollama ollama pull qwen2.5:7b
-```
-
-Проверить, что модель появилась:
-
-```bash
-docker compose exec ollama ollama list
-```
-
-В списке должно быть `qwen2.5:7b`.
-
-### 2.3. Права на кэш
+### LLM для оглавления (Qwen 2.5 7B)
 
 ```bash
 mkdir -p .cache/huggingface
 chown -R 1000:1000 .cache
+
+docker compose up -d ollama
+docker compose exec ollama ollama pull qwen2.5:7b
+docker compose exec ollama ollama list
 ```
+
+В списке должна появиться строка `qwen2.5:7b`.
 
 ---
 
-## 3. Прописать путь к видео в `docker-compose.yml`
+## 3. Прописать путь к видео
 
-Открой файл `docker-compose.yml` в любом редакторе (в PyCharm или `nano docker-compose.yml`).
+Открой `docker-compose.yml`, найди сервис `transcriber` и укажи свою папку с видео в трёх строках.
 
-Найди сервис `transcriber`. В нём **в двух местах** замени путь `/mnt/crucial/Other` на свою папку, где лежат `.mp4`:
+Замени `/путь/к/твоим/видео` на реальный путь (например, `/mnt/crucial/Other` или `/home/lamnetu/videos`):
+
+```yaml
+    volumes:
+      - ./:/workspace
+      - "/путь/к/твоим/видео:/videos:ro"
+
+    environment:
+      VIDEOS_DIR: "/videos"
+      VIDEOS_HOST_DIR: "/путь/к/твоим/видео"
+```
+
+Что означают строки:
+
+```yaml
+    volumes:
+      - "/mnt/crucial/Other:/videos:ro"       # монтирование: хост → контейнер (только чтение)
+
+    environment:
+      VIDEOS_DIR: "/videos"                   # путь внутри контейнера (не менять)
+      VIDEOS_HOST_DIR: "/mnt/crucial/Other"   # тот же путь снаружи (на хосте)
+```
+
+Полный вид сервиса `transcriber` после правки:
 
 ```yaml
   transcriber:
@@ -92,11 +96,10 @@ chown -R 1000:1000 .cache
         condition: service_healthy
     volumes:
       - ./:/workspace
-      - "/mnt/crucial/Other:/videos:ro"       # <-- ЗАМЕНИТЬ ЗДЕСЬ
-
+      - "/mnt/crucial/Other:/videos:ro"
     environment:
       VIDEOS_DIR: "/videos"
-      VIDEOS_HOST_DIR: "/mnt/crucial/Other"   # <-- И ЗДЕСЬ ТО ЖЕ САМОЕ
+      VIDEOS_HOST_DIR: "/mnt/crucial/Other"
       OUTPUT_DIR: "/workspace/output"
       OLLAMA_API_URL: "http://ollama:11434"
       LLM_MODEL: "qwen2.5:7b"
@@ -113,16 +116,6 @@ chown -R 1000:1000 .cache
     command: ["python", "app/main.py"]
 ```
 
-**Как узнать свой путь к видео:**
-1. Открой папку с видео в файловом менеджере.
-2. Нажми `Ctrl + L`.
-3. Скопируй путь (например, `/home/lamnetu/videos`).
-4. Вставь его в обе строки выше вместо `/mnt/crucial/Other`.
-
-**Важно:** слева в `volumes` должно быть `ТВОЙ_ПУТЬ:/videos:ro`, а в `VIDEOS_HOST_DIR` — просто `ТВОЙ_ПУТЬ` (без `:/videos:ro`).
-
-Если в сервисе `ollama` осталась строка `/home/lamnetu/models:/models:ro` и такой папки нет — удали эту строку или замени на `./models:/models:ro`.
-
 ---
 
 ## 4. Запуск
@@ -131,7 +124,7 @@ chown -R 1000:1000 .cache
 docker compose up -d --build
 ```
 
-Первый запуск занимает 2–5 минут. Смотреть, что происходит:
+Смотреть логи:
 
 ```bash
 docker compose logs -f transcriber
@@ -143,7 +136,7 @@ docker compose logs -f transcriber
 docker compose stop
 ```
 
-Запустить снова (уже обработанные видео пропустятся, работа продолжится с места остановки):
+Продолжить (готовые видео пропустятся):
 
 ```bash
 docker compose up -d
@@ -151,57 +144,41 @@ docker compose up -d
 
 ---
 
-## 5. Где искать результат
-
-Главный результат:
+## 5. Где результат
 
 ```text
-output/<движок>/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/<Курс>/<Видео>.txt
+output/
+├── giga/
+│   ├── 1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/      # готовые .txt с содержанием
+│   ├── 2_ДОПОЛНИТЕЛЬНО/           # html_плеер/ и json/
+│   └── 3_ТЕХ_ДАННЫЕ/              # transcripts/, chunks/, outline_generation/
+└── whisper/
+    └── 1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/
 ```
 
-Например:
-
-```text
-output/whisper/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/Symfony-Master-Class/День 1. Философия RAD.txt
-output/giga/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/Symfony-Master-Class/День 1. Философия RAD.txt
-```
-
-Дополнительно:
-- `output/<движок>/2_ДОПОЛНИТЕЛЬНО/html_плеер/` — HTML с кликабельными таймкодами;
-- `output/<движок>/2_ДОПОЛНИТЕЛЬНО/json/` — то же в JSON;
-- `output/<движок>/3_ТЕХ_ДАННЫЕ/` — сырые транскрипты, куски по 15 мин, промпты LLM.
+Для просмотра открывай:
+- `output/<движок>/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/` — текстовое содержание;
+- `output/<движок>/2_ДОПОЛНИТЕЛЬНО/html_плеер/` — кликабельный плеер.
 
 ---
 
-## 6. Как выбрать движок
+## 6. Переключение движков
 
-В `docker-compose.yml` в `environment`:
-
-```yaml
-ASR_ENGINE: "whisper,giga"
-```
-
-- `"whisper"` — только Whisper
-- `"giga"` — только GigaAM
-- `"whisper,giga"` — сначала Whisper, потом Giga
-- `"giga,whisper"` — сначала Giga, потом Whisper
-
-Режим:
+В `docker-compose.yml`:
 
 ```yaml
-ASR_MODE: "interleaved"
+      ASR_ENGINE: "whisper,giga"   # порядок: сначала whisper, потом giga (можно один)
+      ASR_MODE: "interleaved"      # interleaved — на каждое видео оба по очереди
+                                   # sequential  — все видео сначала одним, потом другим
 ```
 
-- `interleaved` — на каждое видео оба движка по очереди;
-- `sequential` — сначала все видео одним движком, потом все видео другим.
-
-После правки:
+Применить:
 
 ```bash
 docker compose up -d --force-recreate transcriber
 ```
 
-Пересобрать только оглавления по уже готовым транскриптам:
+Пересобрать только оглавления по готовым транскриптам:
 
 ```bash
 REBUILD_OUTLINES=1 docker compose up -d --force-recreate transcriber
@@ -211,50 +188,28 @@ REBUILD_OUTLINES=1 docker compose up -d --force-recreate transcriber
 
 ## 7. Если что-то не работает
 
-### Пишет «Найдено видео: 0»
-
-Проверь, что видео реально видны внутри контейнера:
-
+**Найдено видео: 0**
 ```bash
 docker compose run --rm transcriber ls -la /videos
 ```
+Путь в `docker-compose.yml` неверный или диск не примонтирован.
 
-Если пусто — неверный путь в `docker-compose.yml` (раздел 3).
-
-### Пишет `Permission denied: '/.cache'`
-
-Проверь, что в `environment` есть:
-
-```yaml
-HF_HOME: "/workspace/.cache/huggingface"
-HOME: "/workspace"
-```
-
-И выполни на хосте:
-
+**Permission denied '/.cache'**
 ```bash
 mkdir -p .cache/huggingface
 chown -R 1000:1000 .cache
 ```
+И проверить в `docker-compose.yml`: `HF_HOME: "/workspace/.cache/huggingface"`, `HOME: "/workspace"`.
 
-### Ошибка 429 при скачивании
+**Ошибка 429 на Hugging Face**
+В `environment` уже прописано `HF_ENDPOINT: "https://hf-mirror.com"`.
 
-В `environment` уже должно быть:
-
-```yaml
-HF_ENDPOINT: "https://hf-mirror.com"
-```
-
-### Контейнер падает или зависает
-
-Посмотри последние строки логов:
-
+**Контейнер падает**
 ```bash
 docker compose logs --tail=100 transcriber
 ```
 
-### Снести всё и начать заново
-
+**Снести всё и начать заново**
 ```bash
 docker compose down -v
 docker compose up -d --build
