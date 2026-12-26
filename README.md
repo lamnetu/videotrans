@@ -58,23 +58,22 @@ docker compose exec ollama ollama list
 
 ## 3. Прописать путь к видео в `docker-compose.yml`
 
-Открой `docker-compose.yml` в редакторе. Найди сервис `transcriber`.
+Открой `docker-compose.yml`. Найди сервис `transcriber`.
 
-Везде, где указан путь к папке с видео, замени его на свой. В примере ниже используется `/путь/к/твоим/видео` — вместо него подставь реальный путь к папке с `.mp4`.
-
-Нужно поправить **ровно две строки**:
+Что означают строки:
 
 ```yaml
-    volumes:
-      - ./:/workspace
-      - "/путь/к/твоим/видео:/videos:ro"
+volumes:
+  - "/путь/к/твоим/видео:/videos:ro"      # монтирование: хост → контейнер (только чтение)
 
-    environment:
-      VIDEOS_DIR: "/videos"
-      VIDEOS_HOST_DIR: "/путь/к/твоим/видео"
+environment:
+  VIDEOS_DIR: "/videos"                   # путь внутри контейнера (не менять)
+  VIDEOS_HOST_DIR: "/путь/к/твоим/видео"  # тот же путь снаружи (на хосте)
 ```
 
-Полный вид сервиса `transcriber`:
+Замени `/путь/к/твоим/видео` на реальный путь к папке с `.mp4` (например, `/home/user/videos` или `/media/user/disk/Курсы`).
+
+Полный вид сервиса `transcriber` после правки:
 
 ```yaml
   transcriber:
@@ -87,10 +86,10 @@ docker compose exec ollama ollama list
         condition: service_healthy
     volumes:
       - ./:/workspace
-      - "/путь/к/твоим/видео:/videos:ro"
+      - "/путь/к/твоим/видео:/videos:ro"  # монтирование: хост → контейнер (только чтение)
     environment:
-      VIDEOS_DIR: "/videos"
-      VIDEOS_HOST_DIR: "/путь/к/твоим/видео"
+      VIDEOS_DIR: "/videos"               # путь внутри контейнера (не менять)
+      VIDEOS_HOST_DIR: "/путь/к/твоим/видео"  # тот же путь снаружи (на хосте)
       OUTPUT_DIR: "/workspace/output"
       OLLAMA_API_URL: "http://ollama:11434"
       LLM_MODEL: "qwen2.5:7b"
@@ -107,7 +106,7 @@ docker compose exec ollama ollama list
     command: ["python", "app/main.py"]
 ```
 
-Если в сервисе `ollama` есть строка вроде `- /какая-то/папка/models:/models:ro`, а такой папки у тебя нет — просто удали эту строку (модель скачается через `ollama pull`).
+Если в сервисе `ollama` есть строка вроде `- /какая-то/папка/models:/models:ro`, а такой папки у тебя нет — удали эту строку (модель скачается через `ollama pull`).
 
 ---
 
