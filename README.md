@@ -1,8 +1,8 @@
 # Video Converter
 
-Превращает видео (лекции, вебинары) в текстовое оглавление с таймкодами.
+Превращает папку с видео (лекции, вебинары) в текстовое оглавление с таймкодами.
 
-**Пример результата:**
+**Пример результата (`output/.../1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/Курс/Видео.txt`):**
 
 ```text
 00:00 — Введение
@@ -14,36 +14,28 @@
 
 ---
 
-## 1. Что нужно
+## 1. Установить программу
 
-- Ubuntu / Linux (или WSL2 на Windows)
-- Docker и Docker Compose
-- ~15 ГБ свободного места
-- Папка с видеофайлами (`.mp4`, `.mkv`, `.mov`)
-
-Проверить Docker:
+Открой терминал и выполни по очереди:
 
 ```bash
-docker compose version
-```
+cd ~
+mkdir -p www
+cd www
 
----
-
-## 2. Скачать проект
-
-```bash
-cd ~/www
 git clone https://github.com/ВАШ_НИК/videoConverter.git
 cd videoConverter
 ```
 
-*(Замените ссылку на адрес вашего репозитория.)*
+*(Ссылку на репозиторий подставь свою. Если репозитория нет — просто перейди в папку, куда скопировал проект.)*
 
 ---
 
-## 3. Скачать модели
+## 2. Скачать модели (просто скопируй команды)
 
-### Whisper (распознавание речи, ~500 МБ)
+### 2.1. Whisper (распознавание речи)
+
+Скопируй и вставь весь блок:
 
 ```bash
 mkdir -p models/faster-whisper-small
@@ -53,36 +45,28 @@ wget https://hf-mirror.com/Systran/faster-whisper-small/resolve/main/config.json
 wget https://hf-mirror.com/Systran/faster-whisper-small/resolve/main/model.bin
 wget https://hf-mirror.com/Systran/faster-whisper-small/resolve/main/tokenizer.json
 wget https://hf-mirror.com/Systran/faster-whisper-small/resolve/main/vocabulary.txt
+
 cd ../..
 ```
 
-### LLM для оглавления (Qwen 2.5 7B, ~4.7 ГБ)
+### 2.2. Модель для оглавления (Qwen 2.5 7B)
 
-Скачайте `Qwen2.5-7B-Instruct-Q4_K_M.gguf` и положите в `~/models/`:
-
-```bash
-mkdir -p ~/models
-cp /путь/к/Qwen2.5-7B-Instruct-Q4_K_M.gguf ~/models/
-```
-
-Создайте `Modelfile` и импортируйте модель в Ollama:
+Скопируй и вставь весь блок — Ollama сама скачает модель:
 
 ```bash
-cat << 'EOF' > ~/models/Modelfile
-FROM /models/Qwen2.5-7B-Instruct-Q4_K_M.gguf
-EOF
-
 docker compose up -d ollama
-docker compose exec ollama ollama create qwen2.5:7b -f /models/Modelfile
+docker compose exec ollama ollama pull qwen2.5:7b
 ```
 
-Проверка:
+Проверить, что модель появилась:
 
 ```bash
 docker compose exec ollama ollama list
 ```
 
-### Права на кэш
+В списке должно быть `qwen2.5:7b`.
+
+### 2.3. Права на кэш
 
 ```bash
 mkdir -p .cache/huggingface
@@ -91,42 +75,63 @@ chown -R 1000:1000 .cache
 
 ---
 
-## 4. Настроить пути в `docker-compose.yml`
+## 3. Прописать путь к видео в `docker-compose.yml`
 
-Откройте `docker-compose.yml`. В сервисе `transcriber` нужно поправить **путь к папке с видео** в двух местах:
+Открой файл `docker-compose.yml` в любом редакторе (в PyCharm или `nano docker-compose.yml`).
+
+Найди сервис `transcriber`. В нём **в двух местах** замени путь `/mnt/crucial/Other` на свою папку, где лежат `.mp4`:
 
 ```yaml
   transcriber:
+    build: .
+    container_name: transcriber
+    user: "1000:1000"
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
     volumes:
       - ./:/workspace
-      - "/mnt/crucial/Other:/videos:ro"      # ← 1) путь на вашем компьютере
+      - "/mnt/crucial/Other:/videos:ro"       # <-- ЗАМЕНИТЬ ЗДЕСЬ
 
     environment:
-      VIDEOS_DIR: "/videos"                     # путь внутри контейнера
-      VIDEOS_HOST_DIR: "/mnt/crucial/Other"     # тот же путь снаружи (на хосте)
-    volumes:
-      - "/mnt/crucial/Other:/videos:ro"         # монтирование: хост → контейнер
+      VIDEOS_DIR: "/videos"
+      VIDEOS_HOST_DIR: "/mnt/crucial/Other"   # <-- И ЗДЕСЬ ТО ЖЕ САМОЕ
+      OUTPUT_DIR: "/workspace/output"
+      OLLAMA_API_URL: "http://ollama:11434"
+      LLM_MODEL: "qwen2.5:7b"
+      WHISPER_MODEL: "/workspace/models/faster-whisper-small"
+      COMPUTE_TYPE: "int8"
+      CHUNK_SEC: "900"
+      INITIAL_PROMPT: "Мастер-класс на русском языке по программированию. Symfony, PHPStorm, PHP, MySQL, OpenServer, phpMyAdmin, ноутбук, Docker, RabbitMQ, Apache Kafka, Composer, API, контроллеры, сервисы, сущности, миграции, бэкенд, фронтенд, Nginx, JavaScript, Vue.js."
+      HF_HOME: "/workspace/.cache/huggingface"
+      HF_HUB_CACHE: "/workspace/.cache/huggingface/hub"
+      HOME: "/workspace"
+      HF_ENDPOINT: "https://hf-mirror.com"
+      ASR_ENGINE: "whisper,giga"
+      ASR_MODE: "interleaved"
+    command: ["python", "app/main.py"]
 ```
 
-**Важно:** путь в обеих строках должен быть одинаковым. Правая часть в `volumes` (`:/videos:ro`) — это имя внутри контейнера, её менять не нужно.
+**Как узнать свой путь к видео:**
+1. Открой папку с видео в файловом менеджере.
+2. Нажми `Ctrl + L`.
+3. Скопируй путь (например, `/home/lamnetu/videos`).
+4. Вставь его в обе строки выше вместо `/mnt/crucial/Other`.
 
-Примеры:
+**Важно:** слева в `volumes` должно быть `ТВОЙ_ПУТЬ:/videos:ro`, а в `VIDEOS_HOST_DIR` — просто `ТВОЙ_ПУТЬ` (без `:/videos:ro`).
 
-| Где лежат видео | Строка в `volumes` | `VIDEOS_HOST_DIR` |
-|---|---|---|
-| `/home/user/videos` | `/home/user/videos:/videos:ro` | `/home/user/videos` |
-| `/mnt/crucial/Other` | `/mnt/crucial/Other:/videos:ro` | `/mnt/crucial/Other` |
-| `~/Video` | `/home/user/Video:/videos:ro` | `/home/user/Video` |
+Если в сервисе `ollama` осталась строка `/home/lamnetu/models:/models:ro` и такой папки нет — удали эту строку или замени на `./models:/models:ro`.
 
 ---
 
-## 5. Запуск
+## 4. Запуск
 
 ```bash
 docker compose up -d --build
 ```
 
-Первый раз займёт 2–5 минут. Смотреть прогресс:
+Первый запуск занимает 2–5 минут. Смотреть, что происходит:
 
 ```bash
 docker compose logs -f transcriber
@@ -138,7 +143,7 @@ docker compose logs -f transcriber
 docker compose stop
 ```
 
-Запустить снова (готовые видео пропустятся, продолжит с места остановки):
+Запустить снова (уже обработанные видео пропустятся, работа продолжится с места остановки):
 
 ```bash
 docker compose up -d
@@ -146,45 +151,57 @@ docker compose up -d
 
 ---
 
-## 6. Где результат
+## 5. Где искать результат
+
+Главный результат:
 
 ```text
-output/
-├── giga/                                  # результаты GigaAM
-│   ├── 1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/              # ⭐ готовые .txt с оглавлением
-│   │   └── Symfony-Master-Class/
-│   │       └── День 1. Философия RAD.txt
-│   ├── 2_ДОПОЛНИТЕЛЬНО/
-│   │   ├── html_плеер/                    # кликабельное содержание
-│   │   └── json/
-│   └── 3_ТЕХ_ДАННЫЕ/                      # транскрипты, куски, логи LLM
-└── whisper/                               # то же самое для Whisper
-    └── ...
+output/<движок>/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/<Курс>/<Видео>.txt
 ```
 
-Открывайте **`output/<движок>/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/`** — там лежат итоговые `.txt` с содержанием, повторяющие структуру папок с видео.
+Например:
+
+```text
+output/whisper/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/Symfony-Master-Class/День 1. Философия RAD.txt
+output/giga/1_ГОТОВОЕ_ОГЛАВЛЕНИЕ/Symfony-Master-Class/День 1. Философия RAD.txt
+```
+
+Дополнительно:
+- `output/<движок>/2_ДОПОЛНИТЕЛЬНО/html_плеер/` — HTML с кликабельными таймкодами;
+- `output/<движок>/2_ДОПОЛНИТЕЛЬНО/json/` — то же в JSON;
+- `output/<движок>/3_ТЕХ_ДАННЫЕ/` — сырые транскрипты, куски по 15 мин, промпты LLM.
 
 ---
 
-## 7. Переключение движков
+## 6. Как выбрать движок
 
-В `docker-compose.yml`:
+В `docker-compose.yml` в `environment`:
 
 ```yaml
-    environment:
-      ASR_ENGINE: "whisper,giga"   # порядок: сначала whisper, потом giga
-                                   # можно один: "whisper" или "giga"
-      ASR_MODE: "interleaved"      # interleaved — на каждое видео оба движка по очереди
-                                   # sequential  — сначала все видео одним, потом другим
+ASR_ENGINE: "whisper,giga"
 ```
 
-После правки перезапустить контейнер:
+- `"whisper"` — только Whisper
+- `"giga"` — только GigaAM
+- `"whisper,giga"` — сначала Whisper, потом Giga
+- `"giga,whisper"` — сначала Giga, потом Whisper
+
+Режим:
+
+```yaml
+ASR_MODE: "interleaved"
+```
+
+- `interleaved` — на каждое видео оба движка по очереди;
+- `sequential` — сначала все видео одним движком, потом все видео другим.
+
+После правки:
 
 ```bash
 docker compose up -d --force-recreate transcriber
 ```
 
-Пересобрать только оглавления, не пересчитывая транскрипты:
+Пересобрать только оглавления по уже готовым транскриптам:
 
 ```bash
 REBUILD_OUTLINES=1 docker compose up -d --force-recreate transcriber
@@ -192,78 +209,53 @@ REBUILD_OUTLINES=1 docker compose up -d --force-recreate transcriber
 
 ---
 
-## 8. Если что-то не работает
+## 7. Если что-то не работает
 
-**`Найдено видео: 0`**
+### Пишет «Найдено видео: 0»
 
-Путь к видео указан неверно или диск не примонтирован:
+Проверь, что видео реально видны внутри контейнера:
 
 ```bash
-ls /mnt/crucial/Other
-findmnt /mnt/crucial
 docker compose run --rm transcriber ls -la /videos
 ```
 
-**`Permission denied: '/.cache'`**
+Если пусто — неверный путь в `docker-compose.yml` (раздел 3).
 
-В `docker-compose.yml` должны быть:
+### Пишет `Permission denied: '/.cache'`
+
+Проверь, что в `environment` есть:
 
 ```yaml
-      HF_HOME: "/workspace/.cache/huggingface"
-      HOME: "/workspace"
+HF_HOME: "/workspace/.cache/huggingface"
+HOME: "/workspace"
 ```
 
-И на хосте:
+И выполни на хосте:
 
 ```bash
+mkdir -p .cache/huggingface
 chown -R 1000:1000 .cache
 ```
 
-**`Ошибка 429` при скачивании с Hugging Face**
+### Ошибка 429 при скачивании
 
-Добавить в `environment`:
+В `environment` уже должно быть:
 
 ```yaml
-      HF_ENDPOINT: "https://hf-mirror.com"
+HF_ENDPOINT: "https://hf-mirror.com"
 ```
 
-**Модель `qwen2.5:7b` не найдена**
+### Контейнер падает или зависает
 
-Если модель уже лежит как `.gguf`:
-
-```bash
-docker compose up -d ollama
-docker compose exec ollama ollama create qwen2.5:7b -f /models/Modelfile
-docker compose exec ollama ollama list
-```
-
-**Контейнер сразу падает**
-
-Смотрите логи:
+Посмотри последние строки логов:
 
 ```bash
 docker compose logs --tail=100 transcriber
 ```
 
----
+### Снести всё и начать заново
 
-## 9. Структура проекта
-
-```text
-videoConverter/
-├── app/                          # весь Python-код
-│   ├── main.py                   # точка входа
-│   ├── config.py                 # настройки из env
-│   ├── models.py                 # Segment, Chapter, Subtopic
-│   ├── asr_giga.py               # стратегия GigaAM
-│   ├── asr_whisper.py            # стратегия Whisper
-│   ├── infra.py                  # ffmpeg, Ollama, кэши, экспорт
-│   ├── outline.py                # генерация оглавления
-│   └── it_terms.py               # словарь исправления терминов
-├── models/faster-whisper-small/  # веса Whisper
-├── output/                       # результаты
-├── .cache/huggingface/           # кэш моделей
-├── Dockerfile
-├── docker-compose.yml
-└── requirements.txt
+```bash
+docker compose down -v
+docker compose up -d --build
 ```
